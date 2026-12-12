@@ -8,7 +8,7 @@ Twenty laptops had the same specification score of **62**, yet their prices rang
 
 We analyzed 346 gaming laptop listings in India. Higher scores generally went with higher prices. The evidence for a price gap between Intel and AMD laptops depended on a small group of expensive models.
 
-![Price rises with specification score on a logarithmic price scale. Of the 35 listings above the OMR 1,372 cutoff, 32 used Intel processors and three used AMD.](figures/price-and-score.png)
+
 
 ## Research questions and findings
 
