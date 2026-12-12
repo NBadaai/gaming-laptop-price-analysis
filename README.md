@@ -33,7 +33,7 @@ The medians still differed after the exclusions, but the two-sided Wilcoxon rank
 
 We fitted a standardized multiple regression to **341 listings** with complete hardware data. The six features together explained **64.0% of the variation in the specification score**.
 
-![Standardized coefficients and Bonferroni confidence intervals for six features. The intervals for GPU memory, CPU threads and display resolution lie above zero. Those for RAM, screen size and storage include zero.](figures/hardware-and-score.png)
+
 
 GPU memory (β = 0.391), CPU threads (β = 0.325) and display resolution (β = 0.192) remained statistically significant after Bonferroni correction. These estimates describe the **score**. They cannot tell a buyer how many extra rials each feature is worth.
 
