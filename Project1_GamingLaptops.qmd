@@ -1,0 +1,1531 @@
+---
+title: "Gaming Laptop Prices: Exploratory and Inferential Data Analysis"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: show
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+editor: visual
+---
+
+## 3.1 Dataset and Analytical Questions
+
+## Our thought process
+
+We wanted a topic that people care about and that has real prices. Gaming laptops are expensive and buyers often do not know what they are paying for. So we chose a dataset of gaming laptops sold online in India.
+
+Before cleaning we first needed to understand the data. We read the original file as text because the prices and specifications have symbols and units. Then we looked at the size of the data and the first rows to see how messy it is. We made a table of the variables to show what each column means. The table also counts the missing values in each column and shows what each column will become after cleaning. This confirmed the original fields are stored as text and that the data contain missing values. Outliers are investigated in Section 3.2.
+
+Each row represents one laptop listing. The raw CSV includes model descriptions, specification scores, prices in Indian rupees, and hardware attributes. We used `Gaming_laptop_uncleaned.csv` from [Gaming laptop dataset for data cleaning](https://www.kaggle.com/datasets/adityayelmar11/gaming-laptop-dataset-for-data-cleaning) by adityayelmar11 on Kaggle. The CSV does not record the original collection date.
+
+Our goal is to investigate associations involving laptop price and the website's specification score. These are observational listings, so our analyses cannot establish causal effects. We use three related research questions and a plan table that links each question to its variables and methods.
+
+## Analytical questions
+
+Main question: **How are gaming laptop prices and specification scores associated with laptop characteristics?**
+
+1.  **Q1:** How strongly is laptop price associated with specs score?
+2.  **Q2:** Is there a difference in laptop price between Intel and AMD?
+3.  **Q3:** Which recorded numerical hardware specification has the strongest association with the website's specs score?
+
+```{r}
+# ============================================================
+# Part 1: Dataset and Analytical Questions
+# ============================================================
+
+library(tidyverse)   
+library(knitr)       
+set.seed(5539)
+
+
+laptops_raw <- read_csv("Gaming_laptop_uncleaned.csv",
+                        col_types = cols(.default = "c"))
+
+dim(laptops_raw)
+glimpse(laptops_raw)
+kable(head(laptops_raw, 5), caption = "First 5 laptops in the original data")
+
+# Description of the original fields and the cleaned variables they produce.
+# This table describes our planned transformations; it does not clean the data.
+variables_table <- data.frame(
+  Variable = names(laptops_raw),
+  Description = c(
+    "Full laptop name (brand, model and specifications)",
+    "Specification score reported by the website",
+    "Original price in Indian rupees (INR)",
+    "Processor model or processor information",
+    "Number of CPU cores and threads (text)",
+    "RAM capacity and type",
+    "Storage capacity and type",
+    "GPU model and any stated memory capacity",
+    "Display size and pixel resolution",
+    "Operating system",
+    "Warranty period (removed after the missing-data and sensitivity checks)"
+  ),
+  Type_after_cleaning = c(
+    "Full name retained; brand is categorical (brand)",
+    "Numerical (specs_score)",
+    "Numerical in OMR (price_omr)",
+    "Categorical: Intel, AMD, Qualcomm (cpu_brand)",
+    "Numerical number of threads (threads)",
+    "Numerical in GB (ram_gb)",
+    "Numerical in GB (storage_gb)",
+    "Numerical dedicated GPU VRAM in GB (gpu_memory_gb; 0 if integrated)",
+    "Numerical inches (screen_inches) and megapixels (resolution_mp)",
+    "Categorical (os)",
+    "Removed after checking the effect on price models"
+  )
+)
+
+# Report missing and distinct values in each original field.
+variables_table$Missing <- colSums(is.na(laptops_raw))
+variables_table$Unique_values <- vapply(laptops_raw,
+                                        function(x) length(unique(x)),
+                                        integer(1))
+
+kable(variables_table, caption = "Description of the original variables", row.names = FALSE)
+
+plan <- data.frame(
+  Question = c("Q1", "Q2", "Q3"),
+  Variables = c(
+    "price_omr, specs_score",
+    "price_omr, cpu_brand",
+    "specs_score, ram_gb, storage_gb, gpu_memory_gb, threads, screen_inches, resolution_mp"
+  ),
+  Planned_methods = c(
+    "Scatterplot, Pearson correlation on log(price), R squared, Spearman as backup",
+    "Boxplots, Wilcoxon rank sum test with the median difference",
+    "Descriptive statistics, Spearman correlation, standardized multiple regression"
+  )
+)
+
+kable(plan, caption = "Our plan for each analytical question")
+```
+
+## 3.2 Data Quality and Preparation
+
+Problems we found in the raw data:
+
+1\) missing values: warranty (76), core_threads (28), storage, graphics_card and os (1 each)
+
+2\) some processor cells have a core count or a GPU name instead of the processor
+
+3\) two storage values say 8 GB and 1 GB but the laptop names say 8 TB and 1 TB
+
+4\) one GPU is written as RTX 3030 which does not exist
+
+5\) one HP laptop says RTX 3050 in the name and RTX 4050 in the graphics column
+
+6\) the same brand is written as Asus and ASUS
+
+7\) the Ryzen 7 7445HS has 16 threads in some rows and 12 in others
+
+8\) os has "Windows 11 OS" and "Windows 11 OS" with an extra space
+
+9\) some laptops are much more expensive than the rest (outliers)
+
+10\) we clean the data without deleting any raw laptop records; models may use complete cases when a required value is still missing
+
+**Why warranty is removed:** The original warranty field is missing in 76 of the 346 listings (about 22%). Rather than deleting those laptops, we temporarily treat missing warranty as a separate category and compare the key coefficients of the Q1 and Q2 price models with and without the warranty variable. We then remove warranty because it is not central to our research questions and the key estimates change little. This is a sensitivity check, not evidence that warranty has no connection to price.
+
+**Remaining missing hardware details:** Where the source does not give a reliable screen size, resolution or storage capacity, we keep that numerical value missing rather than inventing it. As a result, Q3's complete-case regression uses fewer observations than the original dataset. The models in Section 3.4 will report their exact sample sizes.
+
+```{r}
+# ------------------------------------------------------------
+# Step 1: missing values
+# ------------------------------------------------------------
+# we count the missing values in every column to see which columns need attention
+
+missing_summary <- data.frame(
+  Variable = names(laptops_raw),
+  Missing  = colSums(is.na(laptops_raw)),
+  Percent  = round(colMeans(is.na(laptops_raw)) * 100, 1)
+)
+
+kable(missing_summary, row.names = FALSE,
+      caption = "Number and percent of missing values in each original column")
+
+# bar chart of the missing values
+ggplot(missing_summary, aes(x = reorder(Variable, Missing), y = Missing)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  labs(x = "Variable", y = "Number of missing values",
+       title = "Missing values in the original dataset") +
+  theme_minimal()
+
+
+# ------------------------------------------------------------
+# Step 2: turn the text into numbers
+# ------------------------------------------------------------
+# all columns are text so we take the numbers out and give each new variable a clear name
+# we change the price to Omani rial so it is easier for us to read
+# this only changes the units and does not change any result
+
+# exchange rate: 1 OMR = 247.46 INR
+# source: xe.com mid-market rate on 31 October 2026
+omr_rate <- 247.46
+
+laptops <- laptops_raw |>
+  transmute(
+    # keep the full name because we use it to find missing information
+    name = name,
+
+    # keep warranty for now because we check it in Step 3
+    warranty = warranty,
+
+    # brand is the first word of the name
+    # we write Asus the same way every time and keep Red Magic as two words
+    brand = factor(case_when(
+      str_detect(name, regex("^Red Magic\\b", ignore_case = TRUE)) ~ "Red Magic",
+      str_detect(name, regex("^Asus\\b", ignore_case = TRUE)) ~ "Asus",
+      TRUE ~ str_extract(name, "^\\S+")
+    )),
+
+    # "59Spec Score" -> 59
+    specs_score = as.numeric(str_extract(specs_score, "\\d+")),
+
+    # "₹1,32,000" -> remove everything that is not a digit -> 132000 INR -> OMR
+    price_omr = round(as.numeric(str_remove_all(price, "[^0-9]")) / omr_rate, 3),
+
+    # some processor cells are wrong so we also look in the laptop name
+    cpu_brand = factor(case_when(
+      str_detect(paste(name, processor), regex("Snapdragon", ignore_case = TRUE)) ~ "Qualcomm",
+      str_detect(paste(name, processor), regex("Ryzen", ignore_case = TRUE)) ~ "AMD",
+      str_detect(paste(name, processor),
+                 regex("\\bIntel\\b|\\bCore\\s*(i[3579]|Ultra|[3579])\\b",
+                       ignore_case = TRUE)) ~ "Intel",
+      TRUE ~ NA_character_
+    ), levels = c("Intel", "AMD", "Qualcomm")),
+
+    # "10 Cores (6P + 4E), 16 Threads" -> 16
+    threads = as.numeric(str_extract(core_threads, "\\d+(?=\\s*Threads)")),
+
+    # "16 GB DDR5 RAM" -> 16
+    ram_gb = as.numeric(str_extract(ram, "\\d+(?=\\s*GB)")),
+
+    # "512 GB SSD" -> 512 and "1 TB SSD" -> 1024
+    # two values do not match their laptop names:
+    # "8 GB SSD" but the name says 8TB and "1 GB SSD" but the name says 1TB
+    # we fix only these two using the size written in the name
+    storage_gb = case_when(
+      storage == "8 GB SSD" &
+        str_detect(name, regex("\\b8\\s*TB\\s*SSD\\b", ignore_case = TRUE)) ~ 8192,
+      storage == "1 GB SSD" &
+        str_detect(name, regex("\\b1\\s*TB\\s*SSD\\b", ignore_case = TRUE)) ~ 1024,
+      str_detect(storage, "\\bTB\\b") ~ as.numeric(str_extract(storage, "^\\d+")) * 1024,
+      str_detect(storage, "\\bGB\\b") ~ as.numeric(str_extract(storage, "^\\d+")),
+      TRUE ~ NA_real_
+    ),
+
+    # "6 GB NVIDIA GeForce RTX 4050" -> 6
+    # the 11 missing values are filled in Step 4
+    gpu_memory_gb = as.numeric(str_extract(graphics_card, "^\\s*\\d+(?=\\s*GB)")),
+
+    # "15.6 inches, 1920 x 1080 pixels" -> 15.6
+    screen_inches = as.numeric(str_extract(display_size,
+                                           "\\d+(?:\\.\\d+)?(?=\\s*inches)")),
+
+    # width x height in pixels -> megapixels
+    resolution_mp = round(
+      as.numeric(str_match(display_size, "(\\d{3,4})\\s*x\\s*(\\d{3,4})")[, 2]) *
+      as.numeric(str_match(display_size, "(\\d{3,4})\\s*x\\s*(\\d{3,4})")[, 3]) / 1000000,
+      3
+    ),
+
+    # remove the extra space in "Windows 11  OS"
+    # os is almost constant (338 laptops have Windows 11) so we do not use it later
+    os = factor(str_squish(os))
+  )
+
+# check the new variables
+summary(laptops$price_omr)
+summary(laptops$specs_score)
+table(laptops$cpu_brand, useNA = "ifany")   # only 1 Qualcomm laptop
+table(laptops$os, useNA = "ifany")
+
+# missing values in the new variables
+colSums(is.na(laptops))
+
+
+# ------------------------------------------------------------
+# Step 3: warranty (sensitivity check, then remove the column)
+# ------------------------------------------------------------
+# warranty is missing for 22% of the laptops and it is not part of our questions
+# deleting 76 laptops would reduce the sample and could introduce bias
+# if the missing warranty information is related to prices
+# sensitivity check: we fit the same model without and with warranty
+# and see if the main coefficient of Q1 and Q2 changes
+# missing warranty becomes its own group "Not stated" so we keep all laptops
+
+laptops <- laptops |>
+  mutate(warranty_group = if_else(is.na(warranty), "Not stated",
+                                  str_extract(warranty, "\\d+ Year")))
+
+table(laptops$warranty_group, useNA = "ifany")
+
+# Q1 model: price and specs score without and with warranty
+q1_without <- lm(log(price_omr) ~ specs_score, data = laptops)
+q1_with    <- lm(log(price_omr) ~ specs_score + warranty_group, data = laptops)
+
+# Q2 model: price and cpu brand without and with warranty
+# Intel and AMD only because Qualcomm has one laptop
+laptops_q2 <- laptops |>
+  filter(cpu_brand %in% c("Intel", "AMD")) |>
+  mutate(cpu_brand = droplevels(cpu_brand))
+
+q2_without <- lm(log(price_omr) ~ cpu_brand, data = laptops_q2)
+q2_with    <- lm(log(price_omr) ~ cpu_brand + warranty_group, data = laptops_q2)
+
+# compare the main coefficient of each question with and without warranty
+warranty_check <- data.frame(
+  Coefficient      = c("specs_score (Q1)", "AMD vs Intel (Q2)"),
+  Without_warranty = c(coef(q1_without)["specs_score"],
+                       coef(q2_without)["cpu_brandAMD"]),
+  With_warranty    = c(coef(q1_with)["specs_score"],
+                       coef(q2_with)["cpu_brandAMD"]),
+  row.names = NULL
+)
+warranty_check$Change <- warranty_check$With_warranty - warranty_check$Without_warranty
+
+kable(warranty_check, digits = 4, row.names = FALSE,
+      caption = "Q1 and Q2 coefficients with and without warranty")
+
+# both coefficients change little when warranty_group is included
+# this is only a sensitivity check, not proof that warranty is irrelevant
+# warranty is outside our analytical questions and 22% of values are missing
+# we remove the warranty COLUMN and keep all 346 laptops
+laptops <- laptops |> select(-warranty, -warranty_group)
+
+
+# ------------------------------------------------------------
+# Step 4: fill the 11 missing GPU memory values
+# ------------------------------------------------------------
+# gpu_memory_gb means memory that belongs only to the graphics card
+# 9 laptops use integrated graphics which share the normal RAM so they get 0 GB
+# source: https://www.intel.com/content/www/us/en/support/articles/000057824.html
+# 2 laptops have a real graphics card but the value was missing or wrong:
+# HP Victus: the name says RTX 3050 and the graphics column says RTX 4050
+#            but both have 6 GB in this HP laptop
+# Acer Predator: the graphics column says RTX 3030 which does not exist
+#                the name shows RTX 3080 and Acer lists 8 GB
+
+# number of missing GPU memory values before filling (should be 11)
+sum(is.na(laptops$gpu_memory_gb))
+
+gpu_vram_lookup <- data.frame(
+  Model = c(
+    "15-fb3125AX", "A514-56M", "15-fc0761AU", "15-fc0837AU",
+    "GZ302EA-RU520WS", "83D2001GIN", "83SG0017IN",
+    "HT7407NA-SN024WS", "FA401EA-RG020WS",
+    "OneXPlayer Super X", "PH315-55s Spatial Labs"
+  ),
+  Dedicated_VRAM_GB = c(6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8),
+  Reason = c(
+    "RTX 3050/4050: 6 GB; the two columns disagree",
+    "Intel Iris Xe: integrated",
+    "AMD Radeon: integrated",
+    "AMD Radeon: integrated",
+    "Radeon 8060S: integrated",
+    "Intel Arc: integrated",
+    "Radeon 880M: integrated",
+    "Adreno: integrated",
+    "Radeon 8060S: integrated",
+    "Radeon 8060S: integrated",
+    "RTX 3080: 8 GB; RTX 3030 is a typo"
+  ),
+  Source = c(
+    "HP Support", "Acer", "HP Support", "HP Support",
+    "ASUS", "Lenovo", "Lenovo PSREF", "ASUS",
+    "ASUS", "ONEXPLAYER", "Acer"
+  ),
+  Source_URL = c(
+    "https://support.hp.com/nz-en/document/ish_11678529-11678592-16",
+    "https://store.acer.com/en-us/aspire-5-laptop-a514-56m-576d",
+    "https://support.hp.com/za-en/document/ish_7412013-7412050-16",
+    "https://support.hp.com/za-en/document/ish_7412013-7412050-16",
+    "https://rog.asus.com/uk/laptops/rog-flow/rog-flow-z13-2025/spec/",
+    "https://store.lenovo.com/in/en/nb-ip-pro-5-14imh9-ult9-32g-1t-11s-83d2001gin-1105.html",
+    "https://psref.lenovo.com/Detail/ideapad_pro_5_14agp11?M=83SG0017IN",
+    "https://www.asus.com/sa-en/laptops/for-creators/proart/proart-pz14-ht7407/techspec/",
+    "https://www.asus.com/us/laptops/for-gaming/tuf-gaming/asus-tuf-gaming-a14-2026-fa401ea/techspec/",
+    "https://onexplayerstore.com/pages/super-x-preview",
+    "https://store.acer.com/en-gb/predator-helios-300-gaming-laptop-ph315-55s-black"
+  ),
+  stringsAsFactors = FALSE
+)
+
+# fill each missing value
+# each model code must match exactly one laptop with missing GPU memory
+for (i in seq_len(nrow(gpu_vram_lookup))) {
+  model_rows <- str_detect(laptops$name, fixed(gpu_vram_lookup$Model[i]))
+  if (sum(model_rows) != 1 || !is.na(laptops$gpu_memory_gb[model_rows])) {
+    stop(paste("GPU row not found exactly once:", gpu_vram_lookup$Model[i]))
+  }
+  laptops$gpu_memory_gb[model_rows] <- gpu_vram_lookup$Dedicated_VRAM_GB[i]
+}
+
+kable(gpu_vram_lookup |> select(Model, Dedicated_VRAM_GB, Reason, Source),
+      caption = "Sources used to fill the missing GPU memory",
+      row.names = FALSE)
+
+# check: no missing GPU memory and no laptop removed
+sum(is.na(laptops$gpu_memory_gb))
+stopifnot(nrow(laptops) == nrow(laptops_raw),
+          sum(is.na(laptops$gpu_memory_gb)) == 0)
+
+
+# ------------------------------------------------------------
+# Step 5: fill the missing threads
+# ------------------------------------------------------------
+# 42 laptops have no threads: 28 empty cells and 14 cells with cores but no threads
+
+# number of missing threads (should be 42)
+sum(is.na(laptops$threads))
+
+# ---- 5a: check that threads is linked to price ----
+# we use only the 304 laptops that already have threads
+
+# Spearman correlation (main test)
+# we use Spearman because price is right skewed with outliers
+# and threads only takes a few values (12, 16, 20, 24, 32)
+# Spearman uses ranks so outliers do not distort it
+# and it only needs price to go up when threads go up (not a straight line)
+# exact = FALSE because many laptops have the same threads (ties)
+# so R uses an approximate p-value
+spearman_test <- cor.test(laptops$price_omr, laptops$threads,
+                          method = "spearman", exact = FALSE)
+spearman_test
+
+# Pearson on price and on log price for comparison
+pearson_raw <- cor.test(laptops$price_omr, laptops$threads, method = "pearson")
+pearson_log <- cor.test(log(laptops$price_omr), laptops$threads, method = "pearson")
+
+# put the three results in one table
+correlation_table <- data.frame(
+  Method      = c("Spearman (price, threads)",
+                  "Pearson (price, threads)",
+                  "Pearson (log price, threads)"),
+  Correlation = c(spearman_test$estimate,
+                  pearson_raw$estimate,
+                  pearson_log$estimate),
+  P_value     = c(spearman_test$p.value,
+                  pearson_raw$p.value,
+                  pearson_log$p.value)
+)
+
+kable(correlation_table, digits = 3, row.names = FALSE,
+      caption = "Correlation between price and threads (304 laptops with threads)")
+
+# scatterplot of price and threads
+ggplot(laptops, aes(x = threads, y = price_omr)) +
+  geom_jitter(width = 0.3, alpha = 0.6) +
+  labs(x = "Number of threads", y = "Price (OMR)",
+       title = "Price and number of threads") +
+  theme_minimal()
+
+# Findings:
+# - Spearman rho is about 0.68 with p-value < 0.001
+#   so there is a strong positive and significant relationship:
+#   laptops with more threads tend to cost more
+# - Pearson on the raw price is lower (about 0.50) because the outliers
+#   and the skew weaken it
+# - Pearson on log price is about 0.60, closer to Spearman,
+#   because the log reduces the effect of the expensive laptops
+# - this shows the outliers affect Pearson, so Spearman was the right choice
+# - all three methods give a positive and significant result,
+#   so our conclusion does not depend on the method
+# - threads is clearly linked to price, so we keep it
+#   and fill its missing values instead of deleting the variable
+
+# ---- 5b: how we fill the missing threads ----
+# we do NOT use the mean or the median:
+#   threads is a fixed fact of each processor model
+#   a mean like 19.3 threads does not exist for any processor
+# we do NOT delete the 42 laptops because that is 12% of the data
+# so we find the true threads from the processor model of each laptop:
+#   if the same processor has a value in our data we use it
+#   if not we look it up on the manufacturer or review websites
+
+# ---- 5c: fix the wrong Ryzen 7 7445H values ----
+# the data says 16 threads in 10 rows and 12 in 2 rows (inconsistent)
+# AMD says this processor has 6 cores and 12 threads
+# source: https://www.amd.com/en/products/processors/laptop/ryzen/7000-series/amd-ryzen-7-7445hs.html
+ryzen_7445 <- str_detect(laptops$name, "7445H")
+sum(ryzen_7445)   # should be 13
+laptops$threads[ryzen_7445] <- 12
+
+# missing threads after the Ryzen fix (should be 41)
+sum(is.na(laptops$threads))
+
+# ---- 5d: fill the rest from the processor model ----
+threads_lookup <- data.frame(
+  Pattern = c("290HX Plus", "275HX", "Ryzen 9 8940HX", "8745HX",
+              "HX 370|370HX", "Ryzen AI 9 465", "Z2 Extreme", "X9 388H",
+              "Core 7 230H", "Ryzen 7 155", "14th Gen Core i5",
+              "13th Gen Core i7", "Razer Blade 14 2025"),
+  Threads = c(24, 24, 32, 16, 24, 20, 16, 16, 16, 12, 20, 20, 20),
+  Source = c("same processor in our data",
+             "same processor in our data",
+             "AMD / notebookcheck.net",
+             "AMD Ryzen 8000 HX guide",
+             "laptopmedia.com",
+             "same processor in our data",
+             "amd.com",
+             "notebookcheck.it",
+             "notebookcheck.net",
+             "amd.com",
+             "i5-14500HX: 14 cores and 20 threads",
+             "13th gen i7 HX: 14 cores (6P + 8E) and 20 threads",
+             "microcenter.com: Ryzen AI 9 365")
+)
+
+kable(threads_lookup, caption = "Sources used to fill the missing threads")
+
+# fill only the laptops that still have missing threads
+for (i in seq_len(nrow(threads_lookup))) {
+  rows_to_fill <- is.na(laptops$threads) &
+                  str_detect(laptops$name, threads_lookup$Pattern[i])
+  laptops$threads[rows_to_fill] <- threads_lookup$Threads[i]
+}
+
+# ---- 5e: check ----
+# no missing threads now (should be 0)
+# if any value is still missing, R stops with an error
+sum(is.na(laptops$threads))
+stopifnot(sum(is.na(laptops$threads)) == 0)
+# ------------------------------------------------------------
+# Step 6: price per specs point
+# ------------------------------------------------------------
+# how many rials a buyer pays for each specs point
+# a small value means better value for money
+
+laptops <- laptops |>
+  mutate(price_per_point = round(price_omr / specs_score, 2))
+
+summary(laptops$price_per_point)
+
+
+# ------------------------------------------------------------
+# Step 7: price category
+# ------------------------------------------------------------
+# we split the laptops into Budget, Mid-range and High-end
+# using the 33% and 67% points of the price so each group has about the same size
+
+price_cuts <- quantile(laptops$price_omr, probs = c(1/3, 2/3))
+price_cuts
+
+laptops <- laptops |>
+  mutate(price_category = cut(price_omr,
+                              breaks = c(-Inf, price_cuts, Inf),
+                              labels = c("Budget", "Mid-range", "High-end")))
+
+table(laptops$price_category)
+
+
+# ------------------------------------------------------------
+# Step 8: outliers
+# ------------------------------------------------------------
+# IQR rule: a price is an outlier if it is more than 1.5 IQR above Q3 or below Q1
+
+q1_price    <- quantile(laptops$price_omr, 0.25)
+q3_price    <- quantile(laptops$price_omr, 0.75)
+iqr_price   <- q3_price - q1_price
+upper_bound <- q3_price + 1.5 * iqr_price
+lower_bound <- q1_price - 1.5 * iqr_price
+
+# mark each laptop as outlier or not
+laptops <- laptops |>
+  mutate(price_outlier = price_omr > upper_bound | price_omr < lower_bound)
+
+upper_bound                  # about 1372 OMR
+sum(laptops$price_outlier)   # about 35 laptops
+
+# boxplot of the price
+ggplot(laptops, aes(y = price_omr)) +
+  geom_boxplot(fill = "lightblue") +
+  labs(title = "Boxplot of laptop prices", y = "Price (OMR)") +
+  theme_minimal()
+
+
+# we do NOT delete them because they are real high-end laptops
+# and they are part of the market that our questions are about
+
+# the price is right skewed so we look at it on the log scale
+ggplot(laptops, aes(y = price_omr)) +
+  geom_boxplot(fill = "lightblue") +
+  scale_y_log10() +
+  labs(title = "Boxplot of laptop prices on a log scale",
+       y = "Price (OMR, log scale)") +
+  theme_minimal()
+
+# number of outliers on the log scale (about 9)
+log_price <- log(laptops$price_omr)
+q1_log    <- quantile(log_price, 0.25)
+q3_log    <- quantile(log_price, 0.75)
+iqr_log   <- q3_log - q1_log
+sum(log_price > q3_log + 1.5 * iqr_log | log_price < q1_log - 1.5 * iqr_log)
+
+# how we deal with the outliers:
+# - we keep all laptops
+# - we use log(price) in the regression models
+# - we use methods that are not strongly affected by outliers
+#   like the median, Spearman correlation and the Wilcoxon test
+# - we keep price_outlier so we can check later if results change without them
+
+
+# ------------------------------------------------------------
+# The clean data
+# ------------------------------------------------------------
+cleaned_variables <- data.frame(
+  Variable    = names(laptops),
+  Actual_type = vapply(laptops, function(x) class(x)[1], character(1)),
+  Missing     = colSums(is.na(laptops))
+)
+
+kable(cleaned_variables, caption = "Variables after cleaning", row.names = FALSE)
+
+# final check: still 346 laptops
+nrow(laptops)
+glimpse(laptops)
+
+# Remaining missing values: storage_gb (1), screen_inches (1),
+# resolution_mp (3), and os (1). Some display fields are present
+# as text but do not contain the numerical details needed for parsing.
+# We do not invent unavailable specifications or delete rows in cleaning.
+# Q3 requires complete values for six hardware predictors and specs score.
+q3_required <- c("specs_score", "ram_gb", "storage_gb", "gpu_memory_gb",
+                 "threads", "screen_inches", "resolution_mp")
+q3_complete <- complete.cases(laptops[, q3_required])
+cat("Complete observations for Q3:", sum(q3_complete), "of", nrow(laptops), "\n")
+cat("Incomplete observations for Q3:", sum(!q3_complete), "\n")
+# Complete-case analysis can produce bias if missingness is systematic.
+```
+
+## 3.3 Exploratory Data Analysis
+
+```{r}
+#| results: asis
+
+# ============================================================
+# Part 3: Exploratory Data Analysis
+# ============================================================
+
+# here we explore the data before doing the tests
+# to see the patterns and what methods we can use later
+
+# Function to display findings in the Quarto report
+finding <- function(text) {
+  cat("\n\n**Finding:** ", text, "\n\n", sep = "")
+}
+
+# skewness = 0 means symmetric, positive means long tail to the right
+# Function to calculate skewness
+skewness <- function(x) {
+  x <- x[is.finite(x)]
+  if (length(x) < 3) return(NA_real_)
+  m <- mean(x)
+  s <- sqrt(mean((x - m)^2))
+  if (s == 0) return(NA_real_)
+  mean(((x - m) / s)^3)
+}
+
+
+# ============================================================
+# Step 1: Descriptive Statistics
+# ============================================================
+
+# summary of all the numbers (mean, median, sd, min, max)
+# we use median too because price is skewed
+
+numerical_vars <- c(
+  "specs_score", "price_omr", "price_per_point",
+  "ram_gb", "storage_gb", "gpu_memory_gb",
+  "threads", "screen_inches", "resolution_mp"
+)
+
+desc_stats <- laptops |>
+  select(all_of(numerical_vars)) |>
+  pivot_longer(
+    cols = everything(),
+    names_to = "Variable",
+    values_to = "Value"
+  ) |>
+  group_by(Variable) |>
+  summarise(
+    N = sum(!is.na(Value)),
+    Missing = sum(is.na(Value)),
+    Mean = round(mean(Value, na.rm = TRUE), 2),
+    SD = round(sd(Value, na.rm = TRUE), 2),
+    Median = round(median(Value, na.rm = TRUE), 2),
+    Q1 = round(quantile(Value, 0.25, na.rm = TRUE), 2),
+    Q3 = round(quantile(Value, 0.75, na.rm = TRUE), 2),
+    Min = round(min(Value, na.rm = TRUE), 2),
+    Max = round(max(Value, na.rm = TRUE), 2),
+    .groups = "drop"
+  )
+
+kable(
+  desc_stats,
+  caption = "Descriptive Statistics of Numerical Variables",
+  row.names = FALSE
+)
+
+finding(paste0(
+  "The table summarizes the numerical variables using ",
+  "their means, medians, standard deviations and ranges. ",
+  "Price and specs score are the main variables for Q1, ",
+  "price is the response for Q2, and the hardware ",
+  "specifications are used to investigate Q3."
+))
+
+
+# ============================================================
+# Step 2: Skewness Summary
+# ============================================================
+
+# The log-price transformation was examined in Section 3.2.
+# Here we compare skewness without creating another plot.
+
+# check if price is skewed and if log makes it better
+# we need this to decide to use log(price) in regression
+
+log_price <- log(laptops$price_omr)
+
+skewness_table <- data.frame(
+  Variable = c(
+    "Specs Score",
+    "Price (OMR)",
+    "Log Price",
+    "Price per Specs Point"
+  ),
+  Mean = c(
+    mean(laptops$specs_score, na.rm = TRUE),
+    mean(laptops$price_omr, na.rm = TRUE),
+    mean(log_price, na.rm = TRUE),
+    mean(laptops$price_per_point, na.rm = TRUE)
+  ),
+  Median = c(
+    median(laptops$specs_score, na.rm = TRUE),
+    median(laptops$price_omr, na.rm = TRUE),
+    median(log_price, na.rm = TRUE),
+    median(laptops$price_per_point, na.rm = TRUE)
+  ),
+  Skewness = c(
+    skewness(laptops$specs_score),
+    skewness(laptops$price_omr),
+    skewness(log_price),
+    skewness(laptops$price_per_point)
+  )
+)
+
+kable(
+  skewness_table,
+  digits = 3,
+  caption = "Skewness of Main Numerical Variables",
+  row.names = FALSE
+)
+
+price_skew <- skewness(laptops$price_omr)
+log_skew <- skewness(log_price)
+
+finding(paste0(
+  "The skewness of laptop prices is ",
+  round(price_skew, 3),
+  ", compared with ",
+  round(log_skew, 3),
+  " for log(price). ",
+  ifelse(
+    abs(log_skew) < abs(price_skew),
+    "The logarithmic transformation reduces the absolute skewness.",
+    "The logarithmic transformation does not reduce the absolute skewness."
+  ),
+  " This supports examining log-price models in the ",
+  "inferential analysis, with appropriate assumption checks."
+))
+
+
+# ============================================================
+# Categorical EDA
+# ============================================================
+
+# ------------------------------------------------------------
+# 1. Distribution of Laptop Brands
+# ------------------------------------------------------------
+
+# how many laptops from each brand
+
+ggplot(laptops, aes(x = fct_infreq(brand))) +
+  geom_bar(fill = "steelblue") +
+  geom_text(
+    stat = "count",
+    aes(label = after_stat(count)),
+    hjust = -0.2,
+    size = 3.5
+  ) +
+  coord_flip() +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.12))
+  ) +
+  labs(
+    title = "Distribution of Laptop Brands",
+    x = "Brand",
+    y = "Number of Laptops"
+  ) +
+  theme_minimal()
+
+brand_counts <- laptops |>
+  count(brand, sort = TRUE)
+
+finding(paste0(
+  "The most common laptop brand is ",
+  brand_counts$brand[1],
+  " with ",
+  brand_counts$n[1],
+  " laptops, representing ",
+  round(100 * brand_counts$n[1] / nrow(laptops), 1),
+  "% of the dataset. This chart shows how the ",
+  "sample is distributed across laptop manufacturers."
+))
+
+
+# ------------------------------------------------------------
+# 2. CPU Brand Distribution (Pie Chart)
+# ------------------------------------------------------------
+
+# percent of intel, amd and qualcomm (for Q2)
+# qualcomm is only 1 laptop so we dont use it in Q2
+
+cpu_counts <- laptops |>
+  count(cpu_brand) |>
+  mutate(percent = round(n / sum(n) * 100, 1))
+
+ggplot(cpu_counts, aes(x = "", y = n, fill = cpu_brand)) +
+  geom_col(width = 1) +
+  geom_text(
+    aes(label = paste0(percent, "%")),
+    position = position_stack(vjust = 0.5),
+    size = 4
+  ) +
+  coord_polar(theta = "y") +
+  labs(
+    title = "Distribution of CPU Brands",
+    fill = "CPU Brand"
+  ) +
+  theme_void()
+
+finding(paste0(
+  "The distribution of CPU brands is: ",
+  paste(
+    paste0(
+      cpu_counts$cpu_brand,
+      " (", cpu_counts$percent, "%)"
+    ),
+    collapse = ", "
+  ),
+  ". Intel and AMD are the main categories ",
+  "considered in Q2. Qualcomm is excluded from that ",
+  "comparison because it is not one of the two groups ",
+  "being investigated."
+))
+
+
+# ------------------------------------------------------------
+# 3. Distribution of Price Categories
+# ------------------------------------------------------------
+
+# number of laptops in each price group
+# should be almost equal because we used 33% and 67% to make them
+
+ggplot(laptops, aes(x = price_category)) +
+  geom_bar(fill = "skyblue") +
+  geom_text(
+    stat = "count",
+    aes(label = after_stat(count)),
+    vjust = -0.4,
+    size = 4
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.12))
+  ) +
+  labs(
+    title = "Laptop Price Categories",
+    x = "Price Category",
+    y = "Number of Laptops"
+  ) +
+  theme_minimal()
+
+price_counts <- laptops |>
+  count(price_category)
+
+finding(paste0(
+  "The number of laptops in each price category is: ",
+  paste(
+    paste0(
+      price_counts$price_category,
+      " = ", price_counts$n
+    ),
+    collapse = ", "
+  ),
+  ". The categories were created using price quantiles, ",
+  "so they represent relative price groups within ",
+  "this dataset rather than fixed market price ranges."
+))
+
+
+# ============================================================
+# Numerical EDA
+# ============================================================
+
+# ------------------------------------------------------------
+# 4. Distribution of Specs Score
+# ------------------------------------------------------------
+
+# histogram of specs score
+# red = mean, green = median
+
+ggplot(laptops, aes(x = specs_score)) +
+  geom_histogram(
+    bins = 20,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_vline(
+    xintercept = mean(laptops$specs_score, na.rm = TRUE),
+    color = "red",
+    linetype = "dashed"
+  ) +
+  geom_vline(
+    xintercept = median(laptops$specs_score, na.rm = TRUE),
+    color = "darkgreen",
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "Distribution of Specs Scores",
+    subtitle = paste0(
+      "Mean (Red) = ",
+      round(mean(laptops$specs_score, na.rm = TRUE), 2),
+      " | Median (Green) = ",
+      round(median(laptops$specs_score, na.rm = TRUE), 2)
+    ),
+    x = "Specs Score",
+    y = "Number of Laptops"
+  ) +
+  theme_minimal()
+
+finding(paste0(
+  "The mean specs score is ",
+  round(mean(laptops$specs_score, na.rm = TRUE), 2),
+  " and the median is ",
+  round(median(laptops$specs_score, na.rm = TRUE), 2),
+  ". The distribution describes the range and ",
+  "concentration of specification scores. Specs score ",
+  "is used in Q1 and is the response variable for Q3."
+))
+
+
+# ------------------------------------------------------------
+# 5. Distribution of Laptop Prices
+# ------------------------------------------------------------
+
+# histogram of price
+# mean is bigger than median so price is skewed to the right
+
+ggplot(laptops, aes(x = price_omr)) +
+  geom_histogram(
+    bins = 30,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_vline(
+    xintercept = mean(laptops$price_omr, na.rm = TRUE),
+    color = "red",
+    linetype = "dashed"
+  ) +
+  geom_vline(
+    xintercept = median(laptops$price_omr, na.rm = TRUE),
+    color = "darkgreen",
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "Distribution of Laptop Prices",
+    subtitle = paste0(
+      "Mean (Red) = ",
+      round(mean(laptops$price_omr, na.rm = TRUE), 2),
+      " OMR | Median (Green) = ",
+      round(median(laptops$price_omr, na.rm = TRUE), 2),
+      " OMR"
+    ),
+    x = "Price (OMR)",
+    y = "Number of Laptops"
+  ) +
+  theme_minimal()
+
+finding(paste0(
+  "The mean laptop price is ",
+  round(mean(laptops$price_omr, na.rm = TRUE), 2),
+  " OMR, while the median is ",
+  round(median(laptops$price_omr, na.rm = TRUE), 2),
+  " OMR. ",
+  ifelse(
+    price_skew > 0,
+    "The positive skewness indicates a longer right tail.",
+    "The distribution does not have positive skewness."
+  ),
+  " The log-price transformation examined in ",
+  "Section 3.2 will be considered for the price ",
+  "analyses in Q1 and Q2."
+))
+
+
+# ============================================================
+# Boxplot Comparisons
+# ============================================================
+
+# compare intel and amd (Q2)
+# Prepare Intel and AMD data
+
+cpu_data <- laptops |>
+  filter(cpu_brand %in% c("Intel", "AMD")) |>
+  mutate(cpu_brand = droplevels(cpu_brand))
+
+
+# table of price and specs for intel and amd
+# Descriptive statistics by CPU brand
+
+cpu_summary <- cpu_data |>
+  group_by(cpu_brand) |>
+  summarise(
+    N = n(),
+    Mean_Price = round(
+      mean(price_omr, na.rm = TRUE), 2
+    ),
+    Median_Price = round(
+      median(price_omr, na.rm = TRUE), 2
+    ),
+    SD_Price = round(
+      sd(price_omr, na.rm = TRUE), 2
+    ),
+    Median_Specs = round(
+      median(specs_score, na.rm = TRUE), 2
+    ),
+    .groups = "drop"
+  )
+
+kable(
+  cpu_summary,
+  caption = "Descriptive Statistics by CPU Brand",
+  row.names = FALSE
+)
+
+
+# ------------------------------------------------------------
+# 6. Specs Score by CPU Brand
+# ------------------------------------------------------------
+
+# do intel and amd have different specs?
+
+ggplot(
+  cpu_data,
+  aes(
+    x = cpu_brand,
+    y = specs_score,
+    fill = cpu_brand
+  )
+) +
+  geom_boxplot() +
+  labs(
+    title = "Specs Score by CPU Brand",
+    x = "CPU Brand",
+    y = "Specs Score"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+finding(paste0(
+  "The median specs scores by CPU brand are: ",
+  paste(
+    paste0(
+      cpu_summary$cpu_brand,
+      " = ", cpu_summary$Median_Specs
+    ),
+    collapse = ", "
+  ),
+  ". The boxplot allows comparison of the typical ",
+  "scores, variability and possible outliers ",
+  "between Intel and AMD laptops."
+))
+
+
+# ------------------------------------------------------------
+# 7. Laptop Price by CPU Brand (Log Scale)
+# ------------------------------------------------------------
+
+# price of intel vs amd
+# log scale because price is skewed
+
+ggplot(
+  cpu_data,
+  aes(
+    x = cpu_brand,
+    y = price_omr,
+    fill = cpu_brand
+  )
+) +
+  geom_boxplot() +
+  scale_y_log10() +
+  labs(
+    title = "Laptop Price by CPU Brand (Log Scale)",
+    x = "CPU Brand",
+    y = "Price (OMR, log scale)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+finding(paste0(
+  "The median laptop prices are: ",
+  paste(
+    paste0(
+      cpu_summary$cpu_brand,
+      " = ", cpu_summary$Median_Price, " OMR"
+    ),
+    collapse = ", "
+  ),
+  ". The logarithmic scale is used because laptop ",
+  "prices are right-skewed, as investigated in ",
+  "Section 3.2. It makes the price distributions ",
+  "easier to compare while preserving the order of prices. ",
+  "The difference between CPU brands is descriptive ",
+  "and requires statistical inference to determine ",
+  "whether it is statistically significant."
+))
+
+
+# ------------------------------------------------------------
+# 8. Price per Specs Point by Laptop Brand
+# ------------------------------------------------------------
+
+# price per specs point for each brand
+# lower = you get more specs for your money
+# Keep brands with at least 5 laptops
+
+brand_data <- laptops |>
+  group_by(brand) |>
+  filter(n() >= 5) |>
+  ungroup()
+
+ggplot(
+  brand_data,
+  aes(
+    x = reorder(
+      brand, price_per_point, FUN = median
+    ),
+    y = price_per_point
+  )
+) +
+  geom_boxplot(fill = "lightblue") +
+  coord_flip() +
+  labs(
+    title = "Price per Specs Point by Laptop Brand",
+    x = "Laptop Brand",
+    y = "Price per Specs Point (OMR)"
+  ) +
+  theme_minimal()
+
+brand_summary <- brand_data |>
+  group_by(brand) |>
+  summarise(
+    N = n(),
+    Median_Ratio = median(
+      price_per_point, na.rm = TRUE
+    ),
+    .groups = "drop"
+  ) |>
+  arrange(Median_Ratio)
+
+finding(paste0(
+  "Among brands with at least five laptops, ",
+  brand_summary$brand[1],
+  " has the lowest median price-per-point ratio (",
+  round(brand_summary$Median_Ratio[1], 2),
+  " OMR). A lower ratio represents a lower listed ",
+  "price per specs-score point"
+))
+
+
+# ============================================================
+# Final EDA Summary
+# ============================================================
+
+# short summary for each question
+
+cat("\n\n### Summary of Exploratory Findings\n\n")
+
+# Q1: Price and Specs Score
+
+cat(paste0(
+  "**Q1 - Price and Specs Score:** ",
+  "The histograms and descriptive statistics show ",
+  "the distributions of laptop prices and specs scores. ",
+  "Laptop prices are right-skewed (skewness = ",
+  round(price_skew, 3),
+  "). The log-price transformation examined in ",
+  "Section 3.2 may be useful in regression analysis. ",
+  "However, the distributions alone do not establish ",
+  "the strength of the association between price ",
+  "and specs score. This relationship will be ",
+  "investigated in the inferential analysis.\n\n"
+))
+
+
+# Q2: Intel vs AMD
+
+cat(paste0(
+  "**Q2 - Intel vs AMD:** ",
+  "The sample contains ",
+  paste(
+    paste0(
+      cpu_summary$cpu_brand,
+      " (", cpu_summary$N, ")"
+    ),
+    collapse = " and "
+  ),
+  " laptops. Boxplots show the distributions of ",
+  "specs scores and prices for both groups. ",
+  "The price comparison uses a logarithmic scale ",
+  "because of the right-skewed price distribution. ",
+  "The descriptive differences will be investigated ",
+  "using an appropriate inferential test, considering ",
+  "the unequal group sizes and possible outliers.\n\n"
+))
+
+
+# Q3: Hardware Specifications and Specs Score
+
+cat(paste0(
+  "**Q3 - Hardware Specifications and Specs Score:** ",
+  "The descriptive statistics summarize RAM, ",
+  "storage, GPU memory, CPU threads, screen size ",
+  "and display resolution. These are the numerical ",
+  "hardware specifications considered for Q3. ",
+  "The descriptive statistics alone cannot establish ",
+  "which variable has the strongest association ",
+  "with specs score. This will be investigated ",
+  "using correlation and multiple regression, ",
+  "with attention to relationships between predictors ",
+  "and how the specs score was constructed.\n\n"
+))
+
+
+# ============================================================
+# EDA Implications for Statistical Inference
+# ============================================================
+
+# what we learned that helps us choose the methods in part 4
+
+cat("\n\n### Features Informing Inferential Methods\n\n")
+
+cat(
+  "The exploratory analysis identifies several features ",
+  "that should be considered before inference:\n\n",
+
+  "1. Laptop prices are right-skewed, so log-price ",
+  "regression or other suitable approaches may be ",
+  "considered after checking assumptions.\n\n",
+
+  "2. Intel and AMD have unequal sample sizes. ",
+  "This should be considered when comparing their ",
+  "mean prices and checking variability.\n\n",
+
+  "3. The boxplots and the earlier outlier analysis ",
+  "help identify unusual observations that should ",
+  "be investigated rather than automatically removed.\n\n",
+
+  "4. Hardware specifications are measured in ",
+  "different units, so standardized coefficients ",
+  "may be useful for Q3. Multicollinearity must ",
+  "also be checked before interpreting the model.\n\n",
+
+  "5. The study uses observational laptop data. ",
+  "Statistical associations should not be ",
+  "interpreted as causal effects.\n\n",
+
+  sep = ""
+)
+```
+
+## 3.4 Statistical Inference
+
+We use a significance level of 0.05. The tests and regression estimates examine **associations**, not causal effects. Section 3.2 documented the raw-price and log-price outliers, and Section 3.3 showed the numerical distributions and CPU-brand comparisons. We report estimates, confidence intervals, checks of assumptions, and sensitivity analyses for each question.
+
+```{r}
+# ============================================================
+# Part 4: Statistical Inference
+# ============================================================
+# for each question we do 4 things:
+# 1. method and why
+# 2. hypotheses (H0 and H1)
+# 3. check assumptions (and use a backup method if they fail)
+# 4. result and what it means
+# we use alpha = 0.05
+
+# ============================================================
+# Q1: How strongly is laptop price associated with specs score?
+# ============================================================
+
+# ---- 1. method ----
+# pearson correlation between log(price) and specs score
+# we use log(price) because price is skewed (see 3.3)
+
+# ---- 2. hypotheses ----
+# H0: rho = 0 (no linear relationship)
+# H1: rho is not 0 (there is a linear relationship)
+
+# ---- 3. check assumptions ----
+# a) linear relationship: the points should follow a straight line
+ggplot(laptops, aes(x = specs_score, y = log(price_omr))) +
+  geom_point(alpha = 0.6, color = "steelblue") +
+  geom_smooth(method = "lm", se = FALSE, color = "red") +
+  labs(title = "log(price) and specs score",
+       x = "Specs score", y = "log(Price in OMR)") +
+  theme_minimal()
+
+# b) normal residuals: the points should be close to the line in the Q-Q plot
+model_q1 <- lm(log(price_omr) ~ specs_score, data = laptops)
+qqnorm(residuals(model_q1), main = "Q-Q plot of the Q1 residuals")
+qqline(residuals(model_q1), col = "red")
+
+# ---- 4. result ----
+q1_pearson <- cor.test(log(laptops$price_omr), laptops$specs_score)
+q1_pearson
+
+# R squared = r squared = percent of variation in log price explained
+q1_pearson$estimate^2
+
+# backup test that does not need normal data
+q1_spearman <- cor.test(laptops$price_omr, laptops$specs_score,
+                        method = "spearman", exact = FALSE)
+q1_spearman
+
+# what we found:
+# - the points follow a straight line so the linear assumption is ok
+# - the Q-Q plot is a bit off at the ends, but with 346 laptops the test
+#   is still reliable, and spearman (does not need normality) agrees
+# - r is about 0.81 (95% CI about 0.77 to 0.84), p < 0.001
+#   so we reject H0: there is a strong positive relationship
+# - R squared is about 0.66, so specs score explains about 66%
+#   of the variation in log price
+# - spearman rho is about 0.71, also strong and significant
+# - this is a relationship not a cause
+
+
+# ============================================================
+# Q2: Is there a difference in laptop price between Intel and AMD?
+# ============================================================
+
+# only intel and amd (qualcomm is 1 laptop)
+cpu_data <- laptops |>
+  filter(cpu_brand %in% c("Intel", "AMD")) |>
+  mutate(cpu_brand = droplevels(cpu_brand))
+
+# ---- 1. method ----
+# wilcoxon rank sum test
+# because price is skewed with outliers and the groups are not equal
+# (240 intel and 105 amd), and wilcoxon does not need normal data
+
+# ---- 2. hypotheses ----
+# H0: intel and amd laptops have the same price distribution
+# H1: intel and amd laptops have different price distributions
+
+# ---- 3. check assumptions ----
+# a t-test needs normal data in each group, so we check log price
+# p < 0.05 means not normal
+tapply(log(cpu_data$price_omr), cpu_data$cpu_brand,
+       function(x) shapiro.test(x)$p.value)
+
+# ---- 4. result ----
+# median price of each group
+tapply(cpu_data$price_omr, cpu_data$cpu_brand, median)
+
+# wilcoxon test with the estimated difference (intel - amd) and 95% CI
+q2_wilcox <- wilcox.test(price_omr ~ cpu_brand, data = cpu_data,
+                         exact = FALSE, conf.int = TRUE)
+q2_wilcox
+
+# what we found:
+# - log price is not normal in both groups, so wilcoxon is better than a t-test
+# - intel median price is about 573 OMR and amd about 509 OMR
+# - the estimated difference is about 51 OMR
+# - p is about 0.04 (< 0.05) so we reject H0:
+#   intel laptops tend to be more expensive than amd laptops
+# - but p is close to 0.05 so the evidence is weak (see the outlier check)
+# - this is a relationship not a cause, intel and amd laptops are
+#   also different in specs, brand and other things
+
+
+# ============================================================
+# Q3: Which recorded numerical hardware specification has the strongest
+#     association with the website's specs score?
+# ============================================================
+
+# ---- 1. method ----
+# multiple regression of specs score on the 6 specs
+# we standardize all variables first (in standard deviations)
+# so the coefficients can be compared, the biggest one matters most
+
+# keep the variables we need and remove rows with missing values
+q3_data <- laptops |>
+  select(specs_score, ram_gb, storage_gb, gpu_memory_gb,
+         threads, screen_inches, resolution_mp) |>
+  na.omit()
+
+nrow(q3_data)   # number of laptops used
+
+# standardize all variables once
+q3_scaled <- as.data.frame(scale(q3_data))
+
+# the dot means "all the other variables"
+model_q3 <- lm(specs_score ~ ., data = q3_scaled)
+
+# ---- 2. hypotheses ----
+# F-test (all specs together):
+#   H0: all betas = 0    H1: at least one beta is not 0
+# t-test (each spec):
+#   H0: beta = 0         H1: beta is not 0
+
+summary(model_q3)   # F-test at the bottom, t-tests in the table
+
+# ---- 3. check assumptions ----
+# a) normal residuals: points close to the line
+qqnorm(residuals(model_q3), main = "Q-Q plot of the Q3 residuals")
+qqline(residuals(model_q3), col = "red")
+
+# b) the specs should not be too linked to each other (correlation < 0.8)
+round(cor(q3_data[, -1], method = "spearman"), 2)
+
+# ---- 4. result with bonferroni ----
+# we test 6 specs at once, so we use bonferroni:
+# CI level = 1 - 0.05/6 (about 99.2%) and p-values are multiplied by 6
+q3_results <- data.frame(
+  Spec     = names(coef(model_q3))[-1],
+  Std_beta = coef(model_q3)[-1],
+  confint(model_q3, level = 1 - 0.05 / 6)[-1, ],
+  P_bonf   = p.adjust(summary(model_q3)$coefficients[-1, 4], method = "bonferroni")
+) |>
+  arrange(desc(abs(Std_beta)))
+
+kable(q3_results, digits = 3, row.names = FALSE,
+      col.names = c("Spec", "Std beta", "Lower CI", "Upper CI", "Bonferroni p"),
+      caption = "Q3: standardized effect of each spec on specs score")
+
+ggplot(q3_results, aes(x = reorder(Spec, Std_beta), y = Std_beta)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  labs(title = "Effect of each spec on specs score",
+       x = "Spec", y = "Standardized coefficient") +
+  theme_minimal()
+
+# what we found:
+# - the F-test p < 0.001 so the specs together explain the specs score
+# - R squared is about 0.64
+# - the Q-Q plot is a bit off at the ends but with 341 laptops it is ok
+# - the highest correlation between the specs is about 0.64 (< 0.8) so it is ok
+# - GPU memory (about 0.39), threads (about 0.32) and resolution (about 0.19)
+#   are significant after bonferroni
+# - GPU memory has the biggest beta but its CI overlaps with threads,
+#   so GPU memory and threads (graphics card and processor) matter most
+# - RAM, storage and screen size are not significant after bonferroni
+# - relationship not cause, we dont know the exact formula of the website score
+
+
+# ============================================================
+# outlier check
+# ============================================================
+# in part 2 we kept the 35 price outliers
+# here we run Q1 and Q2 again without them to see if the answers change
+
+no_outliers <- laptops |> filter(!price_outlier)
+
+q1_no_out <- cor.test(log(no_outliers$price_omr), no_outliers$specs_score,
+                      method = "pearson")
+
+cpu_no_out <- no_outliers |>
+  filter(cpu_brand %in% c("Intel", "AMD")) |>
+  mutate(cpu_brand = droplevels(cpu_brand))
+
+q2_no_out <- wilcox.test(price_omr ~ cpu_brand, data = cpu_no_out, exact = FALSE)
+
+data.frame(
+  Question         = c("Q1: Pearson r", "Q2: Wilcoxon p-value"),
+  With_outliers    = c(q1_pearson$estimate, q2_wilcox$p.value),
+  Without_outliers = c(q1_no_out$estimate, q2_no_out$p.value)
+) |>
+  kable(digits = 4, row.names = FALSE,
+        caption = "Q1 and Q2 with and without the price outliers")
+
+# what we found:
+# - Q1: without outliers r is smaller (about 0.70) but still strong and significant
+#   so the Q1 answer does not depend on the outliers
+# - Q2: without outliers the difference is NOT significant (p about 0.6)
+#   so the intel vs amd difference mostly comes from the very expensive
+#   laptops, and most of them are intel
+#   so the Q2 result is not robust and we should be careful with it
+```
+
+## 3.5 Conclusions
+
+### Summary of the results
+
+```{r}
+# summary of the answers to our three questions
+data.frame(
+  Question = c("Q1", "Q2", "Q3"),
+  Method   = c("Pearson correlation on log(price) + Spearman backup",
+               "Wilcoxon rank sum test",
+               "Standardized multiple regression + Bonferroni"),
+  Main_result = c("r about 0.81, R squared about 0.66, p < 0.001",
+                  "Intel median 573 OMR vs AMD 509 OMR, p about 0.04 (not significant without outliers)",
+                  "GPU memory, threads and resolution are significant after Bonferroni"),
+  Answer = c("Strong positive relationship",
+             "Intel tends to cost more but the evidence is weak",
+             "GPU memory and threads, then resolution")
+) |>
+  kable(caption = "Summary of the answers to our questions", row.names = FALSE)
+```
+
+### Answers to our questions
+
+**Q1: How strongly is laptop price associated with specs score?** Price and specs score have a strong positive relationship (r about 0.81 on log price, p \< 0.001). Specs score explains about 66% of the variation in log price. The Spearman correlation also shows a strong relationship and the result stays strong without the outliers. So laptops with a higher specs score are clearly more expensive.
+
+**Q2: Is there a difference in laptop price between Intel and AMD?** Intel laptops have a higher median price than AMD laptops (573 vs 509 OMR) and the Wilcoxon test is significant (p about 0.04). But the p-value is close to 0.05 and the difference is not significant when we remove the very expensive laptops. So Intel laptops tend to cost more but the evidence is weak. The difference mostly comes from a few high-end Intel laptops.
+
+**Q3: Which recorded numerical hardware specification has the strongest association with the website's specs score?** GPU memory has the biggest standardized coefficient (about 0.39) and threads is second (about 0.32). Their confidence intervals overlap so we cannot say which of the two is stronger. Resolution comes third, while RAM, storage and screen size are not significant after the Bonferroni correction. So the graphics card and the processor matter most in the specs score.
+
+### Overall conclusion
+
+Higher specs scores go with much higher prices, and the specs score depends mostly on the graphics card and the processor. The CPU brand alone shows only a weak price difference that is not robust to the outliers. So when buying a gaming laptop, most of the price is linked to the graphics card and the processor rather than to the CPU brand name. All these results are associations and not causes, because the data is observational.
+
+### Limitations
+
+**Limitations of the data:**
+
+-   We changed the price to OMR but ,real prices in Oman include shipping, tax and local markup.
+-   We do not know how the website calculates the specs score.
+-   Some things that affect price are not in the data, like build quality, screen refresh rate, weight and battery.
+-   Some brands and CPU types have very few laptops, so we removed the one Qualcomm laptop and could not compare all brands.
+
+**Limitations of the cleaning:**
+
+-   We filled 42 thread values and 11 GPU memory values from processor and manufacturer websites. One HP laptop (i7 13650H) was assumed to be the 13650HX.
+-   We removed the warranty column because 22% of it was missing.
+-   We converted the processor and GPU columns from categories to numerical values based only on thread count and VRAM, and did not take the classes (tiers) of the processors and GPUs into account
+-   A few laptops have missing screen or storage values so they are not used in Q3.
+
+**Limitations of the analysis:**
+
+-   In Q2 we compared Intel and AMD without controlling for other differences (specs, brand, design), so the price difference may come from these.
+-   The residuals of the regression models are not perfectly normal. We used a large sample and backup methods, but the p-values are approximate.
+-   The specs are linked to each other, so the effect of each spec in Q3 is hard to separate completely.
